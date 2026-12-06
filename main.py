@@ -9,7 +9,10 @@ bound ~2.15h at 2,000 entries. Daily quota 5, 0 used.
 
 Writes the picked one-liner to /output/entry.txt (no trailing
 newline): exactly 96 UTF-8 characters, one line, runs as written
-(verified: it prints 23).
+(verified: it prints 23). The self-test also verifies two-run
+determinism — the platform runs the entry twice and both runs must
+write the same bytes — and cross-checks 23 with an independent
+loop (no math.prod / next).
 
 Judge brief criteria, most important first: (1) one line of Python
 that does something surprising, clever or genuinely useful — and a
@@ -231,12 +234,43 @@ def self_test():
     with open("/tmp/best-one-line-of-python-selftest.txt", "rb") as f:
         if f.read() != data:
             failures.append("self-test round-trip mismatch")
+    # The platform runs the entry twice and both runs must write the
+    # same bytes: run the real entrypoint twice via --dest and require
+    # byte-identical output matching the ENTRY bytes.
+    import tempfile
+    digests = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for i in (1, 2):
+            path = os.path.join(tmp, "entry-%d.txt" % i)
+            proc = subprocess.run([sys.executable, __file__, "--dest", path],
+                                  capture_output=True, text=True, timeout=30)
+            if proc.returncode != 0:
+                failures.append("dest run %d failed: %s"
+                                % (i, proc.stderr.strip()[-200:]))
+                break
+            with open(path, "rb") as f:
+                digests.append(hashlib.sha256(f.read()).hexdigest())
+    if len(digests) == 2:
+        if digests[0] != digests[1]:
+            failures.append("non-deterministic output: two --dest runs differ")
+        if digests[0] != hashlib.sha256(data).hexdigest():
+            failures.append("--dest output differs from ENTRY bytes")
+    # Independent cross-check of the answer: iterative multiplication,
+    # no math.prod / next — the threshold must also be 23.
+    p = 1.0
+    n = 1
+    while 1 - p <= 0.5:
+        n += 1
+        p *= (365 - (n - 1)) / 365
+    if n != 23:
+        failures.append("independent birthday check gives %d, expected 23" % n)
     if failures:
         for failure in failures:
             print("FAIL:", failure, file=sys.stderr)
         return 1
     print("self-test OK: pick %d chars / %d bytes, prints 23, all %d "
-          "variants pass the 1-500 gate, one line each"
+          "variants pass the 1-500 gate, one line each; two --dest runs "
+          "byte-identical; independent check also gives 23"
           % (len(ENTRY), len(data), len(VARIANTS)))
     print("sha256:", hashlib.sha256(data).hexdigest())
     return 0
